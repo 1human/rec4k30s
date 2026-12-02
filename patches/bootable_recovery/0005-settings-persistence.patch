@@ -1,0 +1,103 @@
+From c35c0b38fd7d0085cbb2f75e87f4f086c8a262df Mon Sep 17 00:00:00 2001
+From: rec4k30s <rec4k30s@users.noreply.github.com>
+Date: Sun, 29 Nov 2026 18:49:43 +0800
+Subject: [PATCH] settings: mount persist, report save failures
+
+Settings: mount /mnt/vendor/persist before reading or writing /mnt/vendor/persist/TWRP/.twrp_settings. TWFunc::GetRootPath() shortens the nested path to /mnt, so the existing MountByPath() call never found the partition and settings were silently written to an unmounted directory. Add FindPartitionByMountPoint() for an exact match and use it in twPersistMount().
+
+Settings: DataManager::SaveValues() now returns -1 when the settings file cannot be written instead of always returning 0, so the GUI rolls the toggle back instead of pretending the value reached disk.
+---
+ data.cpp             | 15 +++++++++++----
+ infomanager.cpp      | 11 ++++++++++-
+ partitionmanager.cpp | 11 +++++++++++
+ partitions.hpp       |  3 +++
+ 4 files changed, 35 insertions(+), 5 deletions(-)
+
+diff --git a/data.cpp b/data.cpp
+index 70da408..dd0153e 100644
+--- a/data.cpp
++++ b/data.cpp
+@@ -134,14 +134,21 @@ int DataManager::SaveValues() {
+   //PartitionManager.MountByPath(mount_path.c_str(), 1);
+ 
+   //mPersist.SetFile(mBackingFile);
+-  persist_.SetFile(fs::path(TW_PERSIST_DIR) / TW_SETTINGS_FILE);
++  const std::string settings_file = (fs::path(TW_PERSIST_DIR) / TW_SETTINGS_FILE).string();
++  persist_.SetFile(settings_file);
+   persist_.SetFileVersion(FILE_VERSION);
+   pthread_mutex_lock(&values_lock_);
+-  persist_.SaveValues();
++  const int ret = persist_.SaveValues();
+   pthread_mutex_unlock(&values_lock_);
+ 
+-  tw_set_default_metadata(kBackingFile.c_str());
+-  LOGINFO("Saved settings file values to '%s'\n", kBackingFile.c_str());
++  if (ret != 0) {
++    LOGERR("Unable to save settings file '%s' (persist partition may be read-only)\n",
++           settings_file.c_str());
++    return -1;
++  }
++
++  tw_set_default_metadata(settings_file.c_str());
++  LOGINFO("Saved settings file values to '%s'\n", settings_file.c_str());
+   return 0;
+ }
+ 
+diff --git a/infomanager.cpp b/infomanager.cpp
+index b99277e..05caae6 100644
+--- a/infomanager.cpp
++++ b/infomanager.cpp
+@@ -72,7 +72,16 @@ static bool twPersistFirstMounted = false;
+ 
+ static void twPersistMount() {
+   twPersistFirstMounted = PartitionManager.IsMountedByPath(TW_PERSIST_DIR);
+-  if (!twPersistFirstMounted) PartitionManager.MountByPath(TW_PERSIST_DIR, false);
++  if (twPersistFirstMounted) return;
++  // TW_PERSIST_ROOT is a nested mount point (/mnt/vendor/persist). GetRootPath()
++  // shortens it to /mnt, so MountByPath(TW_PERSIST_DIR) never finds the partition
++  // and the settings file ends up in a directory that was never mounted. Look the
++  // partition up by its exact mount point first.
++  if (TWPartition* partition = PartitionManager.FindPartitionByMountPoint(TW_PERSIST_ROOT)) {
++    partition->Mount(false);
++    return;
++  }
++  PartitionManager.MountByPath(TW_PERSIST_DIR, false);
+ }
+ 
+ static void twPersistUnMount() {
+diff --git a/partitionmanager.cpp b/partitionmanager.cpp
+index e6e8797..51791aa 100755
+--- a/partitionmanager.cpp
++++ b/partitionmanager.cpp
+@@ -902,6 +902,17 @@ TWPartition* TWPartitionManager::FindPartitionByPath(const std::string& Path) co
+   return nullptr;
+ }
+ 
++TWPartition* TWPartitionManager::FindPartitionByMountPoint(const std::string& mount_point) const {
++  // Exact mount point match, unlike FindPartitionByPath() which shortens the path
++  // to its first component and therefore cannot see nested mounts such as
++  // /mnt/vendor/persist.
++  twrp_operation_executor::guard transaction(twrp_operation_executor::instance().mutex());
++  for (TWPartition* partition : partitions_) {
++    if (partition->GetMountPoint() == mount_point) return partition;
++  }
++  return nullptr;
++}
++
+ TWPartition* TWPartitionManager::FindPartitionByBlockDevice(const std::string& block_device) const {
+   twrp_operation_executor::guard transaction(twrp_operation_executor::instance().mutex());
+   for (TWPartition* partition : partitions_) {
+diff --git a/partitions.hpp b/partitions.hpp
+index bddc4af..5a732ed 100755
+--- a/partitions.hpp
++++ b/partitions.hpp
+@@ -683,6 +683,9 @@ public:
+   // Returns a pointer to a partition based on path
+   [[nodiscard]] TWPartition* FindPartitionByPath(const std::string& Path) const;
+ 
++  // Returns a pointer to a partition based on its exact mount point
++  [[nodiscard]] TWPartition* FindPartitionByMountPoint(const std::string& mount_point) const;
++
+   // Returns a pointer to a partition based on block device
+   [[nodiscard]] TWPartition* FindPartitionByBlockDevice(const std::string& block_device) const;
+ 

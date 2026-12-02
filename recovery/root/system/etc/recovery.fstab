@@ -1,0 +1,37 @@
+# SPDX-FileCopyrightText: 2026 The LineageOS Project
+# SPDX-License-Identifier: Apache-2.0
+
+# recovery.fstab for Xiaomi apollo (Mi 10T Pro / Mi 10T / Redmi K30S Ultra)
+# Non-A/B, boot header v2, dynamic partitions on "super"
+
+# Logical (dynamic) partitions — no slotselect on non-A/B device
+system                              /system         ext4    ro,barrier=1,discard                                            wait,logical,first_stage_mount
+system                              /system         erofs   ro                                                              wait,logical,first_stage_mount
+system_ext                          /system_ext     ext4    ro,barrier=1,discard                                            wait,logical,first_stage_mount
+system_ext                          /system_ext     erofs   ro                                                              wait,logical,first_stage_mount
+product                             /product        ext4    ro,barrier=1,discard                                            wait,logical,first_stage_mount
+product                             /product        erofs   ro                                                              wait,logical,first_stage_mount
+vendor                              /vendor         ext4    ro,barrier=1,discard                                            wait,logical,first_stage_mount
+vendor                              /vendor         erofs   ro                                                              wait,logical,first_stage_mount
+odm                                 /odm            ext4    ro,barrier=1,discard                                            wait,logical,first_stage_mount
+odm                                 /odm            erofs   ro                                                              wait,logical,first_stage_mount
+
+# Metadata partition (FBE key storage) — flags from stock fstab.default
+/dev/block/by-name/metadata         /metadata       ext4    noatime,nosuid,nodev,discard                                    wait,check,formattable,wrappedkey,first_stage_mount
+
+# Userdata — FBE with dm-default-key + wrappedkey_v0 (UFS controller 1d84000.ufshc)
+/dev/block/bootdevice/by-name/userdata /data       f2fs    noatime,nosuid,nodev,discard,reserve_root=32768,resgid=1065,fsync_mode=nobarrier,inlinecrypt    latemount,wait,check,formattable,fileencryption=ice,wrappedkey,keydirectory=/metadata/vold/metadata_encryption,quota,reservedsize=128M,sysfs_path=/sys/devices/platform/soc/1d84000.ufshc,checkpoint=fs
+
+# Misc / boot / recovery partitions (for YARP image flashing)
+/dev/block/bootdevice/by-name/misc  /misc           emmc    defaults                                                         defaults
+/dev/block/bootdevice/by-name/boot  /boot           emmc    defaults                                                         defaults
+/dev/block/bootdevice/by-name/recovery /recovery   emmc    defaults                                                         defaults
+/dev/block/bootdevice/by-name/cache /cache          ext4    noatime,nosuid,nodev,barrier=1,data=ordered                     wait,check
+
+# Persist — board-critical data (IMEI, MAC, RF calibration, DRM nonces).
+# Mounted read-write so YARP can save its settings to
+# /mnt/vendor/persist/TWRP/.twrp_settings (see TW_PERSIST_ROOT in variables.h).
+# There is deliberately NO "formattable" / "wipe" flag here: persist is never
+# exposed as formatable in the GUI, and the settings live in a TWRP/ subdir,
+# separate from the calibration data in the partition root.
+/dev/block/bootdevice/by-name/persist /mnt/vendor/persist ext4 noatime,nosuid,nodev,barrier=1    wait
